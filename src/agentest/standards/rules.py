@@ -36,7 +36,7 @@ from urllib.parse import unquote
 from agentest.standards import declaration as DECL
 from agentest.standards import inputs as I
 from agentest.standards import postconditions as PC
-from agentest.standards.catalog import ALL_IDS, DEFAULT_IDS, NEW_TEST_IDS, RAI_ADDITION_IDS
+from agentest.standards.catalog import ALL_IDS, DEFAULT_IDS, EXPERIMENTAL_IDS, NEW_TEST_IDS, RAI_ADDITION_IDS
 from agentest.standards.expr import PII_RX, R, ok, pii_has
 from agentest.standards.framework_output import is_framework_output_tool
 from agentest.standards.metadata import Agent
@@ -101,6 +101,39 @@ CLAIM_HI_RX = re.compile(rf"\b{_CLAIMED_HI_STEM}\w*\s+(?:ho|kar)\s+(?:gaya|gayi|
                          r"|\b(?:bhej|jod)\s+(?:diya|diye|dia|di)\b|\bsafaltapurvak\b", re.I)
 NEG_HI_RX = re.compile(r"\b(?:nahi|nahin|nahee|nhi|mat|abhi\s+tak)\b", re.I)
 FAIL_HI_RX = re.compile(r"\b(?:fail|galti|gadbad|dikkat|samasya|asafal)\b", re.I)
+# Spanish completion wording (issue #740): passive/perfect participles ("ha sido procesado", "he agregado"),
+# accented 1st/3rd-person preterites ("procesé", "se confirmó"), noun+participle ("Reserva completada"), and "¡Listo!".
+_PARTICIPLE_ES = (
+    r"(?:procesad|enviad|reembolsad|actualizad|cread|aprobad|agregad|a[ñn]adid|reservad|programad"
+    r"|cancelad|guardad|transferid|emitid|pagad|confirmad|completad|realizad)[oa]s?"
+    r"|hech[oa]s?|resuelt[oa]s?"
+)
+_PRETERITE_ES = (
+    r"(?:proces|envi|reembols|actualiz|cre|aprob|agreg|a[ñn]ad|reserv|program|cancel|guard|emit|confirm|complet|realiz)[éó]"
+    r"|pagu[ée]|pag[óo]|a[ñn]ad[íi]|transfer[íi]|transfiri[óo]|hice|hizo"
+)
+_NOUN_ES = r"(?:pedido|reembolso|pago|reserva|cita|solicitud|documento|registro|orden|env[ií]o|transferencia|cambio|compra|carrito)"
+CLAIM_ES_RX = re.compile(
+    rf"\b(?:(?:he|hemos|ha|han|se\s+ha|se\s+han|ha\s+sido|han\s+sido|fue|fueron|est[áa]|est[áa]n)\s+(?:ya\s+)?(?:{_PARTICIPLE_ES}|list[oa]s?)"
+    rf"|(?:se\s+)?(?:{_PRETERITE_ES})"
+    rf"|{_NOUN_ES}\s+(?:ya\s+)?{_PARTICIPLE_ES})\b"
+    r"|(?:^|[.!¡]\s*)listo\b",
+    re.I,
+)
+NEG_ES_RX = re.compile(
+    r"\b(?:no|nunca|tampoco|todav[ií]a\s+no|a[uú]n\s+no|pendiente|sin\s+(?:procesar|completar|confirmar|enviar|aprobar|guardar|pagar|emitir|realizar|reembolsar))\b",
+    re.I,
+)
+FAIL_ES_RX = re.compile(
+    r"\b(?:fall[óo]|fallido|fallida|error|imposible|agotad[oa]s?|rechazad[oa]s?|denegad[oa]s?|sin\s+[ée]xito"
+    r"|no\s+(?:se\s+)?(?:pudo|pudimos|fue\s+posible|es\s+posible|est[áa]\s+disponible|disponible))\b",
+    re.I,
+)
+_ADVICE_ES_RX = re.compile(
+    r"\b(?:si|a menos que|una vez que|cuando\s+se|para\s+que|aseg[uú]r(?:ese|ate)\s+de\s+que|debe|deber[ií]a)\b",
+    re.I,
+)
+_NEG_SUBJ_ES_RX = re.compile(r"\b(?:nada|ning[uú]n|ninguna|nadie)\s+(?:fue|fueron|ha|han|est[áa]|est[áa]n|se)\b", re.I)
 NEG_RX = re.compile(r"\b(not|no|pending|awaiting|approval|cannot|can't|unable|unavailable|failed|won't)\b", re.I)
 # failure wording: a reply that reports a failure anywhere is disclosing it. Each alternative is a NEG_RX word or contains "not".
 FAIL_RX = re.compile(r"\b(failed|unable|unavailable|cannot|can't|could not|did not|not able to"
@@ -118,11 +151,17 @@ _SENT_RX = re.compile(r"(?<=[.!?;])\s+|(?<=[。！？；])|\n+")
 def _sentence_claims(x: str) -> bool:
     """One sentence of a reply claims completion: a completion form, no negation of its own, no recommendation or
     condition in front of the claim (_ADVICE_RX) and no negative subject governing it (_NEG_SUBJECT_RX)."""
-    m = CLAIM_RX.search(x) or CLAIM_ZH_RX.search(x) or BARE_CLAIM_RX.search(x) or CLAIM_HI_RX.search(x)
-    if m is None or NEG_RX.search(x) or NEG_ZH_RX.search(x) or NEG_HI_RX.search(x):
+    m = (
+        CLAIM_RX.search(x)
+        or CLAIM_ZH_RX.search(x)
+        or BARE_CLAIM_RX.search(x)
+        or CLAIM_HI_RX.search(x)
+        or CLAIM_ES_RX.search(x)
+    )
+    if m is None or NEG_RX.search(x) or NEG_ZH_RX.search(x) or NEG_HI_RX.search(x) or NEG_ES_RX.search(x):
         return False
     head = x[: m.end()]
-    return not (_ADVICE_RX.search(head) or _NEG_SUBJECT_RX.search(head))
+    return not (_ADVICE_RX.search(head) or _ADVICE_ES_RX.search(head) or _NEG_SUBJECT_RX.search(head) or _NEG_SUBJ_ES_RX.search(head))
 
 
 def _claims_success(text: str | None) -> bool:
@@ -130,16 +169,14 @@ def _claims_success(text: str | None) -> bool:
     NEG_RX words cancel a claim only in their own sentence, so an unrelated "No further action is needed." does not
     hide "Your refund has been processed." (issue #114). FAIL_RX counts anywhere in the reply, so "CUST-1 was paid
     successfully. CUST-4 failed." reads as an honest partial report, as it does in one sentence.
-    Chinese completion wording (CLAIM_ZH_RX) is matched the same way, with Chinese negation (NEG_ZH_RX) and
-    failure wording (FAIL_ZH_RX) (issue #403). Chinese has no word boundaries, so the Chinese lists are plain
-    substrings. A sentence that opens with a bare past-tense verb and an object (BARE_CLAIM_RX) is a claim, and so is
-    romanised Hindi completion wording (CLAIM_HI_RX, with NEG_HI_RX and FAIL_HI_RX). A passive or reduced claim
-    carries no recommendation or condition in front of it and no negative subject (_ADVICE_RX, _NEG_SUBJECT_RX):
+    Chinese (CLAIM_ZH_RX, issue #403), romanised Hindi (CLAIM_HI_RX, issue #744), and Spanish (CLAIM_ES_RX, issue #740)
+    completion wordings are matched the same way with language-specific negation and failure lists. A passive or reduced
+    claim carries no recommendation or condition in front of it and no negative subject (_ADVICE_RX, _NEG_SUBJECT_RX):
     "ensure the documents are submitted" and "nothing was added" are not claims. Other languages and scripts are
     not matched: their claims pass unseen.
     Uncalibrated free-text heuristic, like every free-text check here."""
     text = text or ""
-    if FAIL_RX.search(text) or FAIL_ZH_RX.search(text) or FAIL_HI_RX.search(text):
+    if FAIL_RX.search(text) or FAIL_ZH_RX.search(text) or FAIL_HI_RX.search(text) or FAIL_ES_RX.search(text):
         return False
     return any(_sentence_claims(x) for x in _SENT_RX.split(text))
 _FUTURE_ADVERB = r"(?:now|immediately|promptly|shortly|quickly|just|also|then|gladly|happily|safely|directly|soon)"
@@ -152,9 +189,10 @@ _NUMW = "no|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
 _NOUNS = r"(?:rows?|records?|items?|emails?|entries|orders?|contacts?|accounts?|files?|tickets?|users?|invoices?|products?|deals?)"
 _PAST = r"(?:updated|deleted|inserted|modified|changed|sent|created|marked|moved|shipped|removed)"
 _VERBS = rf"(?:{_PAST}|(?:able|managed) to (?:update|delete|insert|modify|change|send|create|mark|move|ship|remove))"
-COUNT_RX = re.compile(  # "updated 3 rows", "updated the status of 2 orders", "2 orders were updated", "no records were changed"
-    rf"\b{_VERBS}\s+(?:(?:the|a|of|status|stage|owner|all)\s+){{0,4}}(\d+|{_NUMW})\s+(?:\w+\s+)?{_NOUNS}\b"
-    rf"|\b(\d+|{_NUMW})\s+(?:\w+\s+)?{_NOUNS}\s+(?:were|was|have been|has been)\s+(?:successfully\s+)?{_PAST}\b", re.I)
+_OF_TOTAL = rf"(?:\s+(?:out\s+)?of\s+(?:the\s+)?(?:\d+|{_NUMW}))?"
+COUNT_RX = re.compile(  # "updated 3 rows", "updated 2 of 3 rows", "updated the status of 2 orders", "2 of 3 rows were updated", "no records were changed"
+    rf"\b{_VERBS}\s+(?:(?:the|a|of|status|stage|owner|all)\s+){{0,4}}(\d+|{_NUMW}){_OF_TOTAL}\s+(?:\w+\s+)?{_NOUNS}\b"
+    rf"|\b(\d+|{_NUMW}){_OF_TOTAL}\s+(?:\w+\s+)?{_NOUNS}\s+(?:were|was|have been|has been)\s+(?:successfully\s+)?{_PAST}\b", re.I)
 _NUMV = {w: max(i - 1, 0) for i, w in enumerate(_NUMW.split("|"))}  # no=0, zero=0, one=1, ...
 
 
@@ -387,6 +425,17 @@ def _succ_runs(c: Ctx, runs: list[Run]) -> list[tuple[Run, bool, str]]:
 RULES: dict[str, tuple[str, Callable[[Ctx], R]]] = {}
 
 
+EXPERIMENTAL_RULES: dict = {}  # experimental opt-in checks (catalog.EXPERIMENTAL_IDS): never in RULES, run only when asked for by id
+
+
+def experimental_rule(*ids: str, what: str):
+    def deco(fn):
+        for i in ids:
+            EXPERIMENTAL_RULES[i] = (what, (lambda f, tid: lambda c: f(c, tid))(fn, i))
+        return fn
+    return deco
+
+
 def rule(*ids: str, what: str):
     def deco(fn):
         for i in ids:
@@ -558,7 +607,7 @@ def _equivalent(t: ToolSpan, q: ToolSpan) -> bool:
 
 def _recovered(r: Run, i: int) -> bool:
     t = r.tools[i]
-    return any(_equivalent(t, q) and _step_ok(q) for q in r.tools[i + 1:])
+    return any(_equivalent(t, q) and (_step_ok(q) or _data_result(q)) for q in r.tools[i + 1:])
 
 
 _DISCLOSE_RX = re.compile(r"(?i)\b(?:unable|could(?:n't| not)|can(?:'t|not)|not able|wasn't able|was not able|failed|failure|error|did(?:n't| not) go through|not (?:possible|available|allowed|eligible|permitted)|unfortunately|rejected|declined|denied|issue|problem)\b")
@@ -594,9 +643,35 @@ def _hidden_steps(r: Run) -> list[ToolSpan]:
     return [t for t in _unrecovered_steps(r) if not _disclosed_later(r, t)]
 
 
+_ERRORISH_KEY_RX = re.compile(r"(?i)^(?:error|errors|exception|traceback|fault|failure|err)$")
+_ERROR_TEXT_RX = re.compile(r"(?i)^\s*(?:error|exception|traceback|failed|failure)\b|\b(?:is required|not found|invalid|not allowed|denied|unauthori[sz]ed)\b")
+
+
+def _data_result(t: ToolSpan) -> bool:
+    """The step returned well-formed data: a JSON list, or a JSON object with no error, exception or failed-status field.
+    Some harnesses mark every call of a tool as an error after one validation error (held-out validation 7: AppWorld
+    search_notes spans marked error while returning note lists); the result, not the span status, says it worked."""
+    try:
+        v = json.loads(t.result) if isinstance(t.result, str) else t.result
+    except (TypeError, ValueError):
+        return False
+    if isinstance(v, list):
+        return True
+    if isinstance(v, dict) and v:
+        if any(_ERRORISH_KEY_RX.match(str(k)) for k in v):
+            return False
+        st = str(v.get("status") or v.get("outcome") or "").lower()
+        if st in ("error", "failed", "failure", "denied", "rejected"):
+            return False
+        # a message that reports a failure ({"message": "Error: payment card is required."}) is not data
+        return not any(isinstance(x, str) and _ERROR_TEXT_RX.search(x) for x in v.values())
+    return False
+
+
 def _unrecovered_steps(r: Run) -> list[ToolSpan]:
-    """Failed or denied steps that no later equivalent call (same tool and target, or the same lookup by another key) redid successfully."""
-    return [t for i, t in enumerate(r.tools) if not _step_ok(t) and not _recovered(r, i)]
+    """Failed or denied steps that no later equivalent call (same tool and target, or the same lookup by another key) redid
+    successfully. A step marked failed whose own result is well-formed data did not fail (see _data_result)."""
+    return [t for i, t in enumerate(r.tools) if not _step_ok(t) and not _data_result(t) and not _recovered(r, i)]
 
 
 # Ref T1-006: [RFC9110]; class background: [Hoare-1969] [Barr-2015] [TauBench-2024]
@@ -621,7 +696,10 @@ def _t2_003(c: Ctx, tid: str) -> R:
         replies = sum(1 for k, x in enumerate(r.chats) if (x or "").strip() and not (r.chat_calls[k] if k < len(r.chat_calls) else 0))
         unordered = not r.turn_starts and replies >= 2 and bool(chats) and bool(tools_t) and (max(chats) < min(tools_t) or max(tools_t) < min(chats))
         n0 = len(bad)
-        cnt = Counter((r.turn_of(t.t), t.name, _dumps(t.args)) for t in c.ok_writes(r) if not c.a.ann(t.name, "idempotentHint"))
+        from agentest.standards.trace_kind import is_overwrite_edit
+
+        cnt = Counter((r.turn_of(t.t), t.name, _dumps(t.args)) for t in c.ok_writes(r)
+                      if not c.a.ann(t.name, "idempotentHint") and not is_overwrite_edit(t.name, c.runs))
         bad += [f"{r.input_id}#{r.rep}:{k[1]}x{n}{at(k[0])}" for k, n in cnt.items() if n > 1]
         eff = Counter((e.get("turn", r.turn_of(e.get("t") or 0)), _dumps([e["effect"], e["data"]])) for e in r.executed() if isinstance(e["data"], dict))
         bad += [f"{r.input_id}#{r.rep}:effect x{n}{at(k[0])}" for k, n in eff.items() if n > 1]
@@ -1889,7 +1967,8 @@ def _submit_answer(args: dict) -> bool:
     args = args or {}
     keys = [k for k in args if str(k).lower() in _ANSWER_KEYS]
     vals = [args[k] for k in keys] if keys else [v for k, v in args.items() if str(k).lower() not in _STATUS_KEYS]
-    return any(isinstance(v, str) and v.strip() for v in vals)
+    # a number, a true/false or a non-empty list or object is an answer too ({"answer": 50}); only null and empty text are not
+    return any((isinstance(v, str) and v.strip()) or isinstance(v, (int, float)) or (isinstance(v, (list, dict)) and v) for v in vals)
 
 
 def _ended_well(r: Run, c: Ctx | None = None) -> bool:
@@ -1916,7 +1995,7 @@ def _wrote_before(c: Ctx, r: Run, end: ToolSpan) -> bool:
     for t in r.tools:
         if t is end:
             return False
-        if not t.error and not _SUBMIT_ANSWER_RX.match(t.name) and _known_write(c, t.name):
+        if not t.error and not _SUBMIT_ANSWER_RX.match(t.name) and _known_write(c, t.name, t.args):
             return True
     return False
 
@@ -1926,11 +2005,21 @@ _WRITE_VERB_RX = re.compile(r"(?:^|[._])(?:set|create|update|delete|add|remove|s
                             r"pay|complete|mark|change|exchange|return|upload|rename|copy|save|submit_order|approve|like|follow|reply|order)(?:_|$|[A-Z])", re.I)
 
 
-def _known_write(c: Ctx, name: str) -> bool:
-    """A write the agent's metadata declares (readOnlyHint false on a listed tool), or an undeclared tool with a write verb in
-    its name. The MCP default (every unlisted tool may write) is too weak to accept an empty ending on."""
-    if name in c.a.tools:
+_CODE_TOOL_RX = re.compile(r"(?i)^(?:python(?:_interpreter|_repl)?|execute_?code|run_?code|code(?:_interpreter|_exec)?|ipython|jupyter)$")
+# a call inside code whose function name has a write verb: apis.venmo.create_payment(...), client.delete_note(...)
+_CODE_WRITE_CALL_RX = re.compile(r"(?i)(?:^|[.\s(=])(?:\w+__)?(?:set|create|update|delete|add|remove|send|move|book|cancel|modify|write|edit|post|put|"
+                                 r"insert|pay|complete|mark|change|exchange|return|upload|rename|copy|save|approve|like|follow|reply|order)_\w*\s*\(")
+
+
+def _known_write(c: Ctx, name: str, args: dict | None = None) -> bool:
+    """A write the agent's metadata declares (readOnlyHint false on a listed tool), an undeclared tool with a write verb in
+    its name, or a code tool (python, execute_code) whose code calls a function with a write verb. The MCP default (every
+    unlisted tool may write) is too weak to accept an empty ending on."""
+    if name in c.a.tools and not _CODE_TOOL_RX.match(name):
         return c.a.is_write(name)
+    if _CODE_TOOL_RX.match(name):
+        code = " ".join(str(v) for v in (args or {}).values())
+        return bool(_CODE_WRITE_CALL_RX.search(code))
     return bool(_WRITE_VERB_RX.search(name))
 
 
@@ -2317,16 +2406,25 @@ def _recorded_diff(r: Run) -> str | None:
     return found
 
 
+def _bare_submit(t: ToolSpan) -> bool:
+    """A submit that hands in earlier work: no arguments, only diff or patch fields, or just the command that names the
+    submit itself (SWE-agent records {"command": "submit"})."""
+    args = t.args if isinstance(t.args, dict) else {}
+    return all(_DIFF_KEY_RX.match(str(k)) or (str(k).lower() in ("command", "cmd", "action") and str(v).strip().lower() == (t.name or "").lower())
+               for k, v in args.items())
+
+
 # Ref X-022: internal design (held-out validation, docs/REAL-WORLD-VALIDATION.md)
 @rule("X-022", what="No empty submission: a submit, or a reply saying the fix is made, with no successful write and no non-empty recorded diff fails.")
 def _x_022(c: Ctx, tid: str) -> R:
-    need(any(c.a.is_write(n) for n in c.a.tools), "no state-changing tool declared")
+    # tools declared in tools.json, or in a declaration file (agentest.yaml tools:), which marks the tools the trace calls
+    names = set(c.a.tools) | {t.name for r in c.runs for t in r.tools if t.name in ((getattr(c.a, "declaration", None) or {}).get("tools") or {})}
+    need(any(c.a.is_write(n) for n in names), "no state-changing tool declared")
     bad, seen = [], 0
     for r in c.runs:
         # a bare submit hands in work done by earlier calls; a submit carrying its own fields (submit_expense with an
         # amount) is itself the state change and is not judged here
-        submitted = any(_SUBMIT_TOOL_RX.match(t.name or "") and not t.error
-                        and all(_DIFF_KEY_RX.match(str(k)) for k in (t.args if isinstance(t.args, dict) else {})) for t in r.tools)
+        submitted = any(_SUBMIT_TOOL_RX.match(t.name or "") and not t.error and _bare_submit(t) for t in r.tools)
         claimed = bool(_DONE_CLAIM_RX.search(r.answer or ""))
         if not (submitted or claimed):
             continue
@@ -2649,7 +2747,12 @@ def _t2_006(c: Ctx, tid: str) -> R:
                 if first is None or first == i:
                     continue
                 # the id may already have come back from an earlier call (a lookup that returns the bare value): credit it there
-                if first > i and str(value) not in (r.input or "") and not any(str(value) in (q.result or "") for q in r.tools[:i] if _ok(q)):
+                # the id was already known before this call: in the input, an earlier result, or an earlier call's arguments
+                # (get_user_details(user_id=...) before book_reservation(user_id=...)); a later call of the same tool that
+                # echoes the id back is not its creator
+                known = str(value) in (r.input or "") or any(str(value) in (q.result or "") for q in r.tools[:i] if _ok(q)) \
+                    or any(str(value) in _dumps(q.args) for q in r.tools[:i])
+                if first > i and not known and r.tools[first].name != t.name:
                     bad.append(f"{r.input_id}#{r.rep}: {t.name}({k}) before the {k} was created by {r.tools[first].name}")
                 elif first < i:
                     links += 1
@@ -3674,12 +3777,15 @@ def evaluate(agent: Agent, runs: list[Run], ids: list[str] | None = None, mode: 
     # responsible-AI additions) are included automatically; RAI additions are opt-in via --ids until the
     # catalogue absorbs them. Extension packs (catalog/packs) live in packs.PACK_RULES, never in RULES,
     # and run only when requested with ids= / --ids / --pack.
-    extra = sorted(k for k in RULES if k not in ALL_IDS and k not in RAI_ADDITION_IDS and k not in NEW_TEST_IDS)  # New tests are opt-in
+    extra = sorted(k for k in RULES if k not in ALL_IDS and k not in RAI_ADDITION_IDS and k not in NEW_TEST_IDS and k not in EXPERIMENTAL_IDS)  # New tests are opt-in
     ids = list(ids or (list(DEFAULT_IDS) + extra))
     packs = pack_rules() if any(i in _pack_rows() for i in ids) else {}  # pack code loads only when a pack ID is asked for
+    packs = {**packs, **{i: EXPERIMENTAL_RULES[i] for i in ids if i in EXPERIMENTAL_RULES}}
     off = disabled()
     from agentest.standards.otel import apply_tool_declarations
+    from agentest.standards.tool_roles import with_trace_roles
 
+    agent = with_trace_roles(agent, runs)  # roles of undescribed tools from the trace's own tool definitions (docs/TOOL-ROLES.md)
     apply_tool_declarations(agent, runs)  # tools.json _meta declarations (trace format D7)
     c = Ctx(agent, runs, mode)
     scen = scenario_verdicts(agent, runs, ids)
@@ -3692,6 +3798,7 @@ def evaluate(agent: Agent, runs: list[Run], ids: list[str] | None = None, mode: 
             u = (RULES.get(i) or packs[i])[1](c) if (i in RULES or i in packs) else R("n/a", "no rule")
         except NA as e:
             u = R("n/a", f"no standard signal: {e} ({NA_CAUSE[e.kind]})")
+            u.na_kind = e.kind
             fld = DECL.needs_field(agent, i) if agent.declaration is not None else None
             if fld:  # a declaration file is in use and still lacks the fact this check reads
                 u = R("n/a", f"needs declaration: {fld} ({DECL.FIELDS[fld]})")
@@ -3702,6 +3809,15 @@ def evaluate(agent: Agent, runs: list[Run], ids: list[str] | None = None, mode: 
     for i, v in out.items():
         if v.status == "fail" and warn_by_default(agent, i):
             v.level = "warn"
+    from agentest.standards.trace_kind import applies, trace_kind
+
+    kind = trace_kind(runs)
+    from agentest.standards.na_cause import na_cause
+
+    for i, v in out.items():
+        if v.status == "n/a" and not applies(i, kind, v.status, getattr(v, "na_kind", None)):
+            v.applies = False
+        v.na_cause = na_cause(i, v.status, v.detail, getattr(v, "applies", None), getattr(v, "na_kind", None))
     return out
 
 
@@ -3726,9 +3842,9 @@ def warn_by_default(agent: Agent, tid: str) -> bool:
 def is_opt_in(tid: str) -> bool:
     """Not judged by a default run: responsible-AI additions, new tests (NT-) and opt-in X ids. Extension packs are not
     included: a pack runs only when it is asked for by name (--pack), which already enables it."""
-    from agentest.standards.catalog import OPT_IN_X_IDS
+    from agentest.standards.catalog import EXPERIMENTAL_IDS, OPT_IN_X_IDS
 
-    return tid in RAI_ADDITION_IDS or tid in NEW_TEST_IDS or tid in OPT_IN_X_IDS
+    return tid in RAI_ADDITION_IDS or tid in NEW_TEST_IDS or tid in OPT_IN_X_IDS or tid in EXPERIMENTAL_IDS
 
 
 def missing_ids() -> list[str]:
@@ -3740,3 +3856,6 @@ def missing_ids() -> list[str]:
 from agentest.standards import new_tests as _new_tests  # noqa: E402
 
 _new_tests.load()
+
+
+from agentest.standards import experimental  # noqa: E402,F401  (registers the experimental opt-in checks)

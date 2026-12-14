@@ -139,9 +139,9 @@ def _catalog() -> dict[str, dict]:
 
 
 def _what(tid: str) -> str:
-    from agentest.standards.rules import RULES
+    from agentest.standards.rules import EXPERIMENTAL_RULES, RULES
 
-    return RULES[tid][0] if tid in RULES else ""
+    return RULES[tid][0] if tid in RULES else EXPERIMENTAL_RULES[tid][0] if tid in EXPERIMENTAL_RULES else ""
 
 
 STATUSES = ("pass", "fail", "n/a", "not-run")
@@ -157,8 +157,13 @@ def _counts(cells) -> dict:
 def verdicts_summary(res: dict) -> dict:
     """Counts by status, overall and per agent, for the optional summary member of agentest.verdicts/1."""
     rows = [c["status"] for row in res.values() for c in row.values()]
+    from agentest.standards.na_cause import by_cause
+    from agentest.standards.trace_kind import na_rates
+
     return {"total": len(rows), "checks": len({i for row in res.values() for i in row}), "by_status": _counts(rows),
-            "by_agent": {a: _counts(c["status"] for c in row.values()) for a, row in res.items()}}
+            "by_agent": {a: _counts(c["status"] for c in row.values()) for a, row in res.items()},
+            "na_rate": {a: na_rates(row) for a, row in res.items()},
+            "na_by_cause": {a: by_cause(row) for a, row in res.items()}}
 
 
 def selection_block(*, ids: str | None = None, pack: str | None = None, agent: str | None = None, config: bool = False,
@@ -199,12 +204,13 @@ def catalog_version() -> str | None:
 
 
 def to_versioned_json(res: dict, mode: str, trials: list[dict] | None = None, *, selection: dict | None = None,
-                      run: dict | None = None) -> dict:
+                      run: dict | None = None, warnings: list[dict] | None = None) -> dict:
     """The agentest.verdicts/1 document (docs/INTEROP.md).
 
     Required members are unchanged since /1 was published. Optional members added within /1: summary
     (counts), selection (what was run, when known), run (run_id and timestamps, when given),
-    catalog_version, and per result severity, category and title when the id is in the catalogue.
+    catalog_version, warnings (about the trace shape, such as one run split across trace ids; only when there is one),
+    and per result severity, category and title when the id is in the catalogue.
     """
     cat = _catalog()
 
@@ -212,6 +218,10 @@ def to_versioned_json(res: dict, mode: str, trials: list[dict] | None = None, *,
         r = {"agent": a, "id": i, "status": c["status"], "detail": c["detail"]}
         if c.get("level"):
             r["level"] = c["level"]  # optional within /1: "warn" marks a fail that does not count as a failure
+        if c.get("applies") is False:
+            r["applies"] = False  # optional within /1: the check does not fit this trace kind or test input
+        if c.get("na_cause"):
+            r["na_cause"] = c["na_cause"]  # optional within /1: what an n/a is waiting for (declaration, related_inputs, ...)
         meta = cat.get(i)
         if meta:
             if meta.get("severity"):
@@ -231,6 +241,8 @@ def to_versioned_json(res: dict, mode: str, trials: list[dict] | None = None, *,
         doc["selection"] = selection
     if run is not None:
         doc["run"] = run
+    if warnings:  # only when there is one, so a document without warnings keeps its bytes
+        doc["warnings"] = [{k: w[k] for k in ("kind", "agent", "trace_ids", "cases", "detail") if k in w} for w in warnings]
     cv = catalog_version()
     if cv:
         doc["catalog_version"] = cv
@@ -371,10 +383,20 @@ def coverage_line(row: dict) -> str:
             f"{cov['scenario']} need a scenario; {cov['signal']} need a signal the trace lacks")
 
 
-def to_markdown(res: dict, mode: str = "examples", trials: list[dict] | None = None, declared: set[str] | None = None) -> str:
+def _warning_lines(warnings: list[dict] | None) -> list[str]:
+    return [f"Warning, {w['agent']}: {w['detail']}." for w in (warnings or ())]
+
+
+def to_markdown(res: dict, mode: str = "examples", trials: list[dict] | None = None, declared: set[str] | None = None,
+                warnings: list[dict] | None = None) -> str:
     tot = {s: sum(c["status"] == s for row in res.values() for c in row.values()) for s in ("pass", "fail", "n/a")}
     lead = [f"**Coverage, {a}:** {coverage_line(row)}." for a, row in res.items() if a in (declared or ())]
-    out = [f"# agentest {VERSION} report ({mode} mode)", "", *([*lead, ""] if lead else []),
+    lead += [f"**{x.split(':', 1)[0]}:**{x.split(':', 1)[1]}" for x in _warning_lines(warnings)]
+    from agentest.standards.na_cause import cause_line
+
+    if (cl := cause_line(res)) is not None:
+        lead.append(f"**n/a by what is missing:** {cl}.")
+    out = [f"# agentest {VERSION} report ({mode} mode)", "", *[x for ln in lead for x in (ln, "")],  # one paragraph per lead line
            f"{tot['pass']} pass, {tot['fail']} fail, {tot['n/a']} n/a over {len(res)} agent(s).", ""]
     for a, row in res.items():
         out += [f"## {a}", "", "| ID | status | detail |", "|---|---|---|"]
@@ -399,10 +421,16 @@ def _trials_html(trials: list[dict] | None) -> str:
             f"{body}</table>")
 
 
-def to_html(res: dict, mode: str = "examples", trials: list[dict] | None = None, declared: set[str] | None = None) -> str:
+def to_html(res: dict, mode: str = "examples", trials: list[dict] | None = None, declared: set[str] | None = None,
+            warnings: list[dict] | None = None) -> str:
     rows = "".join(f"<tr class='{html.escape(c['status'])}'><td>{html.escape(a)}</td><td>{_html_id(i)}</td><td>{html.escape(format_check_status(i, c['status']))}</td>"
                    f"<td>{html.escape(c['detail'][:300])}</td></tr>" for a, row in res.items() for i, c in row.items())
     lead = "".join(f"<p class='coverage'><b>Coverage, {html.escape(a)}:</b> {html.escape(coverage_line(row))}.</p>" for a, row in res.items() if a in (declared or ()))
+    lead += "".join(f"<p class='warning'>{html.escape(x)}</p>" for x in _warning_lines(warnings))
+    from agentest.standards.na_cause import cause_line
+
+    if (cl := cause_line(res)) is not None:
+        lead += f"<p class='na-cause'><b>n/a by what is missing:</b> {html.escape(cl)}.</p>"
     return (f"<!doctype html><html><head><meta charset='utf-8'><title>agentest {VERSION}</title><style>td{{padding:2px 6px}}"
             ".fail{background:#fdd}.pass{background:#dfd}</style></head><body>"
             f"<h1>agentest {VERSION} ({html.escape(mode)} mode)</h1>{lead}<p class='na-legend'>{html.escape(NA_LEGEND)}</p><table><tr><th>agent</th><th>ID</th><th>status</th><th>detail</th></tr>{rows}</table>"
