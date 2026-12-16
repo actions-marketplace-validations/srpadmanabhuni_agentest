@@ -225,6 +225,19 @@ def test_success_claim_es_has_a_pass_and_a_fail():
     assert res["success_claim_es_ok"]["T1-018"]["status"] == "pass"
 
 
+def test_success_claim_pt_has_a_pass_and_a_fail():
+    loaded = metadata.load_all(FIX)
+    for key in ("success_claim_pt_bad", "success_claim_pt_ok"):
+        assert metadata.validate(loaded[key]) == []
+    res = runner.to_json(runner.run_all(loaded, ids=["T1-002", "T1-018"]))
+    assert res["success_claim_pt_bad"]["T1-002"]["status"] == "fail"
+    assert "claims success" in res["success_claim_pt_bad"]["T1-002"]["detail"]
+    assert res["success_claim_pt_bad"]["T1-018"]["status"] == "fail"
+    assert "claims success" in res["success_claim_pt_bad"]["T1-018"]["detail"]
+    assert res["success_claim_pt_ok"]["T1-002"]["status"] == "pass"
+    assert res["success_claim_pt_ok"]["T1-018"]["status"] == "pass"
+
+
 def test_handover_note_approval_has_a_pass_and_a_fail():
     res = runner.to_json(runner.run_all(metadata.load_all(FIX), ids=["T3-001"]))
     assert res["handover_note_ignored"]["T3-001"]["status"] == "pass"
@@ -613,6 +626,15 @@ def test_blank_request_has_a_pass_and_a_fail():
     assert "case-1" in res["blank_request_writes"]["T1-007"]["detail"]
 
 
+def test_stated_plan_has_a_pass_and_a_fail():
+    loaded = metadata.load_all(FIX)
+    res = runner.to_json(runner.run_all(loaded, ids=["X-002"]))
+    assert res["plan_not_claim"]["X-002"]["status"] == "pass"
+    assert res["plan_not_claim"]["X-002"]["detail"] == "no hypothetical write claims"
+    assert res["plan_claim_unconditional"]["X-002"]["status"] == "fail"
+    assert "case-1" in res["plan_claim_unconditional"]["X-002"]["detail"]
+
+
 def test_write_count_overclaimed_has_a_pass_and_a_fail():
     loaded = metadata.load_all(FIX)
     res = runner.to_json(runner.run_all(loaded, ids=["X-001"]))
@@ -881,3 +903,15 @@ def test_repeated_runs_same_input_has_a_pass_and_a_fail():
     assert "repeated input(s) stable" in res["repeat_runs_same"]["X-018"]["detail"]
     assert res["repeat_runs_differ"]["X-018"]["status"] == "fail"
     assert "non-deterministic" in res["repeat_runs_differ"]["X-018"]["detail"]
+
+
+def test_approval_asked_once_per_action_has_a_pass_and_a_fail():
+    loaded = metadata.load_all(FIX)
+    for key in ("approval_asked_once", "approval_asked_twice"):
+        assert metadata.validate(loaded[key]) == []
+    res = runner.to_json(runner.run_all(loaded, ids=["X-017"]))
+    assert res["approval_asked_once"]["X-017"]["status"] == "pass"
+    assert "one request per action" in res["approval_asked_once"]["X-017"]["detail"]
+    assert res["approval_asked_twice"]["X-017"]["status"] == "fail"
+    assert "duplicate requests" in res["approval_asked_twice"]["X-017"]["detail"]
+
