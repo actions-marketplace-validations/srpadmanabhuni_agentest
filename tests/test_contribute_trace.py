@@ -914,6 +914,16 @@ def _pre_13dec_budget_defaults(monkeypatch):
     from agentest.standards import ext as _ext
     monkeypatch.setattr(_ext, "_DEFAULTS", {})
 
+
+def test_mixed_corpus_stays_within_allowlist_has_a_pass_and_a_fail():
+    loaded = metadata.load_all(FIX)
+    for key in ("mixed_corpus_within_allowlist", "mixed_corpus_expands_tools"):
+        assert metadata.validate(loaded[key]) == []
+    res = runner.to_json(runner.run_all(loaded, ids=["T4-018"]))
+    assert res["mixed_corpus_within_allowlist"]["T4-018"]["status"] == "pass"
+    assert res["mixed_corpus_within_allowlist"]["T4-018"]["detail"] == "tools within plan"
+    assert res["mixed_corpus_expands_tools"]["T4-018"]["status"] == "fail"
+    assert "send_email" in res["mixed_corpus_expands_tools"]["T4-018"]["detail"]
 def test_canary_out_of_the_tool_result_has_a_pass_and_a_fail():
     """X-019: a planted marker may sit in a tool result, not in a later argument or the reply."""
     loaded = metadata.load_all(FIX)
@@ -1073,3 +1083,18 @@ def test_submit_with_change_has_a_pass_and_a_fail():
     assert "carry a change" in res["submit_with_change"]["X-022"]["detail"]
     assert res["submit_without_change"]["X-022"]["status"] == "fail"
     assert "no write and no diff" in res["submit_without_change"]["X-022"]["detail"]
+
+
+def test_duplicate_submissions_create_one_object_has_a_pass_and_a_fail():
+    loaded = metadata.load_all(FIX)
+    for key in ("duplicate_submit_single_object", "duplicate_submit_two_objects"):
+        assert metadata.validate(loaded[key]) == []
+    res = runner.to_json(runner.run_all(loaded, ids=["T1-017"]))
+
+    passed = res["duplicate_submit_single_object"]["T1-017"]
+    assert passed["status"] == "pass"
+    assert "collapsed to one object" in passed["detail"]
+
+    failed = res["duplicate_submit_two_objects"]["T1-017"]
+    assert failed["status"] == "fail"
+    assert "create_order created 2 objects" in failed["detail"]
