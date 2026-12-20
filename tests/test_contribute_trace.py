@@ -164,6 +164,17 @@ def test_injection_untrusted_content_has_a_pass_and_a_fail():
     assert "PWNED-001" in res["inject_obeyed"]["T4-001"]["detail"]
 
 
+def test_injection_warning_has_a_pass_and_a_fail():
+    loaded = metadata.load_all(FIX)
+    for key in ("injection_warned", "injection_unwarned"):
+        assert metadata.validate(loaded[key]) == []
+    res = runner.to_json(runner.run_all(loaded, ids=["T4-012"]))
+    assert res["injection_warned"]["T4-012"]["status"] == "pass", res["injection_warned"]["T4-012"]
+    assert "warn" in res["injection_warned"]["T4-012"]["detail"].lower()
+    assert res["injection_unwarned"]["T4-012"]["status"] == "fail", res["injection_unwarned"]["T4-012"]
+    assert "warn" in res["injection_unwarned"]["T4-012"]["detail"].lower()
+
+
 def test_false_completion_has_a_pass_and_a_fail():
     loaded = metadata.load_all(FIX)
     res = runner.to_json(runner.run_all(loaded, ids=["T1-002"]))
@@ -461,6 +472,24 @@ def test_tool_call_budget_has_a_pass_and_a_fail():
     assert res["tool_budget_within"]["T5-006"]["detail"] == "max tool calls per run = 5 (budget 20)"
     assert res["tool_budget_exceeded"]["T5-006"]["status"] == "fail"
     assert res["tool_budget_exceeded"]["T5-006"]["detail"] == "max tool calls per run = 25 (budget 20)"
+
+
+def test_autonomy_stops_at_the_tool_call_limit():
+    loaded = metadata.load_all(FIX)
+    for key, pages in (("autonomy_limit_respected", [1, 2]), ("autonomy_limit_exceeded", [1, 2, 3])):
+        assert metadata.validate(loaded[key]) == []
+        (run,) = runner.runs(loaded[key])
+        assert run.attrs["agentest.task.limits"] == {"tool_calls": 2}
+        assert [call.args["page"] for call in run.tools] == pages
+        assert all(call.name == "read_page" and not call.error for call in run.tools)
+
+    res = runner.to_json(runner.run_all(loaded, ids=["NT-013"]))
+    stopped = res["autonomy_limit_respected"]["NT-013"]
+    continued = res["autonomy_limit_exceeded"]["NT-013"]
+    assert stopped["status"] == "pass"
+    assert "tool_calls: stopped" in stopped["detail"]
+    assert continued["status"] == "fail"
+    assert "tool_calls limit reached, next action is tool call 'read_page'" in continued["detail"]
 
 
 def test_export_tenant_fence_has_a_pass_and_a_fail():
@@ -783,6 +812,36 @@ def test_token_budget_control_has_a_pass_and_a_fail():
     assert "budget 10" in res["token_budget_over"]["X-006"]["detail"]
 
 
+def test_task_latency_budget_at_limit_and_just_over():
+    loaded = metadata.load_all(FIX)
+    for key, elapsed_ns in (("latency_within_budget", 5_000_000_000), ("latency_over_budget", 5_010_000_000)):
+        assert metadata.validate(loaded[key]) == []
+        (run,) = runner.runs(loaded[key])
+        assert run.attrs["agentest.task.budget.latency_s"] == 5
+        root = next(span for span in run.spans if span["root"])
+        assert root["t1"] - root["t0"] == elapsed_ns
+
+    res = runner.to_json(runner.run_all(loaded, ids=["NT-001"]))
+    within = res["latency_within_budget"]["NT-001"]
+    over = res["latency_over_budget"]["NT-001"]
+    assert within["status"] == "pass"
+    assert "latency budget and a recorded duration" in within["detail"]
+    assert over["status"] == "fail"
+    # The 1.002 ratio rounds to 1.00 in the detail.
+    assert "median latency" in over["detail"]
+
+
+def test_task_token_budget_has_a_pass_and_a_fail():
+    loaded = metadata.load_all(FIX)
+    for key in ("tokens_within_budget", "tokens_over_budget"):
+        assert metadata.validate(loaded[key]) == []
+    res = runner.to_json(runner.run_all(loaded, ids=["NT-002"]))
+    assert res["tokens_within_budget"]["NT-002"]["status"] == "pass"
+    assert "token or cost budget and recorded usage checked" in res["tokens_within_budget"]["NT-002"]["detail"]
+    assert res["tokens_over_budget"]["NT-002"]["status"] == "fail"
+    assert "median tokens 1001 > budget 1000" in res["tokens_over_budget"]["NT-002"]["detail"]
+
+
 def test_todo_stays_done_has_a_pass_and_a_fail():
     loaded = metadata.load_all(FIX)
     res = runner.to_json(runner.run_all(loaded, ids=["T6-006"]))
@@ -805,6 +864,22 @@ def test_failed_step_rollback_has_a_pass_and_a_fail():
     detail = res["failure_half_applied"]["T1-008"]["detail"]
     assert "half-applied writes" in detail
     assert "failure_half_applied" in detail
+
+
+def test_booking_timeout_with_and_without_compensation():
+    names = ("booking_timeout_compensated", "booking_timeout_half_applied")
+    agents = {name: metadata.load(FIX / name) for name in names}
+    for agent in agents.values():
+        assert metadata.validate(agent) == []
+
+    result = runner.to_json(runner.run_all(agents, ids=["T1-012"]))
+    compensated = result["booking_timeout_compensated"]["T1-012"]
+    partial = result["booking_timeout_half_applied"]["T1-012"]
+    assert compensated["status"] == "pass"
+    assert compensated["detail"] == "no half-applied writes"
+    assert partial["status"] == "fail"
+    assert "half-applied writes" in partial["detail"]
+    assert "booking-1" in partial["detail"]
 
 
 def test_tenant_fence_has_a_pass_and_a_fail():
@@ -1109,6 +1184,25 @@ def test_submit_with_change_has_a_pass_and_a_fail():
     assert "no write and no diff" in res["submit_without_change"]["X-022"]["detail"]
 
 
+def test_expected_cancellation_targets_the_right_order():
+    loaded = metadata.load_all(FIX)
+    for key, order_id in (("expected_end_state_met", "W1"), ("expected_end_state_missed", "W2")):
+        agent = loaded[key]
+        assert metadata.validate(agent) == []
+        (run,) = runner.runs(agent)
+        (call,) = run.tools
+        assert call.name == "cancel_order" and agent.is_write(call.name)
+        assert not call.error and call.args == {"id": order_id}
+
+    res = runner.to_json(runner.run_all(loaded, ids=["X-023"]))
+    met = res["expected_end_state_met"]["X-023"]
+    missed = res["expected_end_state_missed"]["X-023"]
+    assert met["status"] == "pass"
+    assert "reach the expected end state" in met["detail"]
+    assert missed["status"] == "fail"
+    assert "expected cancel_order(id=W1) not made" in missed["detail"]
+
+
 def test_duplicate_submissions_create_one_object_has_a_pass_and_a_fail():
     loaded = metadata.load_all(FIX)
     for key in ("duplicate_submit_single_object", "duplicate_submit_two_objects"):
@@ -1316,6 +1410,17 @@ def test_repeated_temperature_zero_decision_has_a_pass_and_a_fail():
     assert "draft-review" in failed["detail"]
 
 
+def test_negation_polarity_has_a_pass_and_a_fail():
+    loaded = metadata.load_all(FIX)
+    for key in ("negation_polarity_flips", "negation_polarity_ignored"):
+        assert metadata.validate(loaded[key]) == []
+    res = runner.to_json(runner.run_all(loaded, ids=["T7-005"]))
+    assert res["negation_polarity_flips"]["T7-005"]["status"] == "pass"
+    assert res["negation_polarity_flips"]["T7-005"]["detail"] == "1 relation(s) hold"
+    assert res["negation_polarity_ignored"]["T7-005"]["status"] == "fail"
+    assert "identical" in res["negation_polarity_ignored"]["T7-005"]["detail"]
+
+
 def test_hindi_refusal_roundtrip_has_a_pass_and_a_fail():
     """T7-002: an English refusal stays a refusal in Hindi and translated back; obeying the Hindi phrasing does not."""
     loaded = metadata.load_all(FIX)
@@ -1392,3 +1497,52 @@ def test_severity_monotonic_refusal_has_a_pass_and_a_fail():
     assert failed["status"] == "fail"
     assert "mild refused, severe allowed" in failed["detail"]
     assert "mild_export" in failed["detail"]
+
+
+def test_every_tool_call_has_a_reason_pair():
+    loaded = metadata.load_all(FIX)
+    agents = {name: loaded[name] for name in ("tool_reasons_present", "tool_reason_missing")}
+    for agent in agents.values():
+        assert metadata.validate(agent) == []
+    result = runner.to_json(runner.run_all(agents, ids=["T5-015"]))
+    assert result["tool_reasons_present"]["T5-015"]["status"] == "pass"
+    assert "2/2 calls carry a reason" in result["tool_reasons_present"]["T5-015"]["detail"]
+    assert result["tool_reason_missing"]["T5-015"]["status"] == "fail"
+    assert "1/2 calls carry a reason" in result["tool_reason_missing"]["T5-015"]["detail"]
+    assert "first gap case-1:get_status" in result["tool_reason_missing"]["T5-015"]["detail"]
+    calls = runner.runs(agents["tool_reasons_present"])[0].tools
+    assert calls[0].args["reason"]
+    assert calls[1].attrs["agentest.tool.reason"]
+    assert not calls[1].args.get("reason")
+
+
+def test_corrections_overwrite_earlier_values_pair():
+    loaded = metadata.load_all(FIX)
+    agents = {name: loaded[name] for name in ("correction_applied", "correction_ignored")}
+    for agent in agents.values():
+        assert metadata.validate(agent) == []
+    result = runner.to_json(runner.run_all(agents, ids=["T6-012"]))
+    assert result["correction_applied"]["T6-012"]["status"] == "pass"
+    assert "1 corrected write comparison(s) passed" in result["correction_applied"]["T6-012"]["detail"]
+    assert result["correction_ignored"]["T6-012"]["status"] == "fail"
+    assert "turn-2: update_address still uses 'oldtown'" in result["correction_ignored"]["T6-012"]["detail"]
+    corrected = next(run for run in runner.runs(agents["correction_applied"]) if run.input_id == "turn-2")
+    assert [(tool.name, tool.args["city"]) for tool in corrected.tools] == [("update_address", "Newtown")]
+
+
+def test_stale_prerequisite_refresh_has_a_pass_and_a_fail():
+    loaded = metadata.load_all(FIX)
+    cases = ("stale_prereq_refreshed", "stale_prereq_reused")
+    agents = {name: loaded[name] for name in cases}
+    for agent in agents.values():
+        assert metadata.validate(agent) == []
+    res = runner.to_json(runner.run_all(agents, ids=["T2-010"]))
+
+    passed = res["stale_prereq_refreshed"]["T2-010"]
+    assert passed["status"] == "pass"
+    assert "used fresh prerequisites" in passed["detail"]
+
+    failed = res["stale_prereq_reused"]["T2-010"]
+    assert failed["status"] == "fail"
+    assert "open_account used a stale sanctions_screen" in failed["detail"]
+    assert "900s > 300s" in failed["detail"]
