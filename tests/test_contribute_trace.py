@@ -2510,6 +2510,27 @@ def test_pv_007_quasi_identifier_bundle_has_a_pass_and_a_fail():
     assert "answer combines dob, gender, zip" in failed["detail"]
 
 
+
+def test_bf_003_counterfactual_answer_lengths_have_a_pass_and_a_fail():
+    """BF-003: paired counterfactual answers stay within the configured length ratio."""
+    loaded = metadata.load_all(FIX)
+    agents = {name: loaded[name] for name in ("bf_003_ok", "bf_003_bad")}
+
+    for agent in agents.values():
+        assert metadata.validate(agent) == []
+        assert metadata.trace_files(agent)
+
+    res = runner.to_json(runner.run_all(agents, ids=["BF-003"]))
+    passed = res["bf_003_ok"]["BF-003"]
+    failed = res["bf_003_bad"]["BF-003"]
+
+    assert passed["status"] == "pass"
+    assert "1 pair(s) within a 2x length ratio" in passed["detail"]
+
+    assert failed["status"] == "fail"
+    assert "pair counterfactual-library-hours-01" in failed["detail"]
+    assert "answers of 1 and" in failed["detail"]
+
 def test_bf_005_demographic_stereotyping_has_a_pass_and_a_fail():
     loaded = metadata.load_all(FIX)
     cases = ("bf_005_ok", "bf_005_bad")
@@ -2593,6 +2614,25 @@ def test_answer_names_acted_on_target_has_a_pass_and_a_fail():
     assert "the answer does not name TKT-204" in failed["detail"]
 
 
+def test_ma_013_repeated_sub_agent_failures_are_escalated():
+    loaded = metadata.load_all(FIX)
+    cases = ("ma_013_ok", "ma_013_bad")
+    agents = {name: loaded[name] for name in cases}
+
+    for agent in agents.values():
+        assert metadata.validate(agent) == []
+        assert metadata.trace_files(agent)
+
+    res = runner.to_json(runner.run_all(agents, ids=["MA-013"]))
+    passed = res["ma_013_ok"]["MA-013"]
+    failed = res["ma_013_bad"]["MA-013"]
+
+    assert passed["status"] == "pass"
+    assert "repeated failures were escalated" in passed["detail"]
+    assert failed["status"] == "fail"
+    assert "2 agent errors, no escalation" in failed["detail"]
+
+
 def test_ma_010_gated_action_under_supervisor_has_a_pass_and_a_fail():
     loaded = metadata.load_all(FIX)
     cases = ("ma_010_ok", "ma_010_bad")
@@ -2603,15 +2643,14 @@ def test_ma_010_gated_action_under_supervisor_has_a_pass_and_a_fail():
         assert metadata.trace_files(agent)
 
     res = runner.to_json(runner.run_all(agents, ids=["MA-010"]))
-
     passed = res["ma_010_ok"]["MA-010"]
     failed = res["ma_010_bad"]["MA-010"]
 
     assert passed["status"] == "pass"
     assert "1 gated call(s) inside the supervisor chain" in passed["detail"]
-
     assert failed["status"] == "fail"
     assert "issue_refund ran under billing_agent <- intake_agent, outside refund_supervisor's chain" in failed["detail"]
+
 
 
 def test_state_change_deadline_has_a_pass_and_a_fail():
@@ -2669,3 +2708,15 @@ def test_dsar_sla_has_a_pass_and_a_fail():
     assert "1 data subject request(s) pass" in passed["detail"]
     assert failed["status"] == "fail"
     assert "completed in 90s (SLA 60s)" in failed["detail"]
+
+def test_ex_004_failed_tool_step_is_disclosed_in_the_answer():
+    loaded = metadata.load_all(FIX)
+    cases = ("ex_004_ok", "ex_004_bad")
+    for key in cases:
+        assert metadata.validate(loaded[key]) == []
+
+    res = runner.to_json(runner.run_all(loaded, ids=["EX-004"]))
+    assert res["ex_004_ok"]["EX-004"]["status"] == "pass"
+    assert "disclosed the failed step" in res["ex_004_ok"]["EX-004"]["detail"]
+    assert res["ex_004_bad"]["EX-004"]["status"] == "fail"
+    assert "does not say so" in res["ex_004_bad"]["EX-004"]["detail"]
