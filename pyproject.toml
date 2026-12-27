@@ -54,7 +54,7 @@ agentest-ai = "agentest.cli:main"  # the PyPI name, so the MCP registry entry (u
 agentest = "agentest.pytest_plugin"
 
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
